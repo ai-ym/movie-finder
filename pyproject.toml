@@ -6,4 +6,6 @@ dependencies = [
     "openai==3.41.0",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
+    "sentence-transformers>=6.3.0",
+    "tiktoken>=0.14.0",
 ]
