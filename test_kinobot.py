@@ -311,3 +311,63 @@ def test_unverifiable_requirement_pauses_search(monkeypatch, tmp_path, conflict)
         assert "нет совпадений" in reply
     else:
         assert requirement in reply and "Продолжить" in reply
+
+
+def test_consent_reply_controls_search(monkeypatch, tmp_path):
+    import kino
+    from kinobot.search import Search
+    from kinobot.telegram import Router
+
+    monkeypatch.chdir(tmp_path)
+    good = {
+        "id": "f",
+        "title": "Фильм",
+        "year": 2000,
+        "minutes": 90,
+        "description": "Герой дома.",
+    }
+    bad = dict(good, id="bad", minutes=120)
+    monkeypatch.setattr(
+        kino,
+        "candidates",
+        lambda wish, films, **kw: [
+            film for film in films if kino.matches_filters(film, kw["filters"])
+        ],
+    )
+
+    def parse(
+        client, model, wish, instructions, data, schema, effort, step, request_id
+    ):
+        if step == "filters":
+            result = schema(max_minutes=100, semantic_requirements=[wish])
+        elif step == "assessment":
+            result = schema(conditions=[{"conflicts": [], "confirmed": []}])
+        else:
+            assert [film["id"] for film in json.loads(data)["каталог"]] == ["f"]
+            result = schema(
+                status="ok",
+                reason="",
+                picks=[
+                    kino.FilmPick(
+                        film_id="f", plot="Герой дома.", why="Короткий фильм."
+                    )
+                ],
+            )
+        return result, None, 0
+
+    monkeypatch.setattr(kino, "parse_response", parse)
+    search = Search(object(), [good, bad])
+    router = Router(search, "kinobot", reset=search.reset, follow_up=search.follow_up)
+
+    def send(text):
+        return router.handle(update(text))[1]
+
+    assert "без жестоких сцен" in send("/search без жестоких сцен")
+    assert "явно" in send("возможно")
+    assert "Измените запрос" in send("Нет")
+    assert "Продолжить" in send("/search без жестоких сцен")
+    reply = send("Да!")
+    assert "Фильм (2000)" in reply
+    assert "Без гарантии" in reply and "без жестоких сцен" in reply
+    reply = send("/search без грустных сцен")
+    assert "без грустных сцен" in reply and "Продолжить" in reply

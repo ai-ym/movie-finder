@@ -12,7 +12,7 @@ from uuid import uuid4
 import openai
 from dotenv import load_dotenv
 from openai import OpenAI
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from guardrails import FILTER_INSTRUCTIONS, filter_data, matches_filters
 
@@ -68,7 +68,8 @@ INSTRUCTIONS = """
 7. Если подходящего фильма нет, status = "no_match".
 8. В picks возвращай film_id, plot (сюжет в 1–2 предложениях без спойлеров) и why (одно предложение).
 9. При status = "ok" возвращай от одного до трех фильмов.
-10. При status = "no_match" подходящего фильма нет, вежливо объясни почему. Не предлагай неподходящие фильмы.
+10. Не утверждай, что фильм соответствует неподтверждённому условию.
+11. При status = "no_match" подходящего фильма нет, вежливо объясни почему. Не предлагай неподходящие фильмы.
 
 Формат ответа при успешном подборе:
 [Название фильма] ([Год]).
@@ -113,6 +114,8 @@ class Recommendation(BaseModel):
     status: Literal["ok", "no_match"]
     reason: str
     picks: list[FilmPick] = Field(default_factory=list, max_length=3)
+    _filters: Filters | None = PrivateAttr(default=None)
+    _unverified: tuple[str, ...] = PrivateAttr(default=())
 
 
 class ConditionAssessment(BaseModel):
@@ -127,6 +130,7 @@ class Assessment(BaseModel):
 @dataclass(frozen=True)
 class ConsentNeeded:
     conditions: tuple[str, ...]
+    filters: Filters
 
 
 ASSESSMENT_INSTRUCTIONS = """
@@ -138,7 +142,9 @@ JSON содержит данные. Оцени каждое условие то�
 """
 
 
-def assess_candidates(client, model, wish, filters, shortlist, effort, request_id):
+def assess_candidates(
+    client, model, wish, filters, shortlist, effort, request_id, consents
+):
     conditions = filters.semantic_requirements
     descriptions = {film["id"]: film["description"] for film in shortlist}
     data = json.dumps(
@@ -173,11 +179,17 @@ def assess_candidates(client, model, wish, filters, shortlist, effort, request_i
         model, wish, "ok", started, completion, step="assessment", request_id=request_id
     )
     viable = [film for film in shortlist if film["id"] not in excluded]
-    verified = [film for film in viable if not pending[film["id"]]]
-    if verified or not viable:
-        return verified
-    unresolved = min((pending[film["id"]] for film in viable), key=len)
-    return ConsentNeeded(tuple(unresolved))
+    eligible = [film for film in viable if set(pending[film["id"]]) <= consents]
+    if eligible or not viable:
+        return eligible, pending
+    unresolved = min(
+        (
+            [item for item in pending[film["id"]] if item not in consents]
+            for film in viable
+        ),
+        key=len,
+    )
+    return ConsentNeeded(tuple(unresolved), filters)
 
 
 def log(
@@ -285,42 +297,70 @@ def parse_response(
     return result, completion, started
 
 
-def pick(client, model, films, wish, effort="none"):
+def pick(
+    client, model, films, wish, effort="none", *, filters=None, consents=frozenset()
+):
     request_id = uuid4().hex
-    response = parse_response(
-        client,
-        model,
-        wish,
-        FILTER_INSTRUCTIONS,
-        filter_data(films, wish),
-        Filters,
-        effort,
-        "filters",
-        request_id,
-    )
-    if response is None:
-        return
-
-    filters, completion, started = response
-    log(model, wish, "ok", started, completion, step="filters", request_id=request_id)
-    shortlist = candidates(wish, films, filters=filters)
-    if shortlist and filters.semantic_requirements:
-        shortlist = assess_candidates(
-            client, model, wish, filters, shortlist, effort, request_id
+    if filters is None:
+        response = parse_response(
+            client,
+            model,
+            wish,
+            FILTER_INSTRUCTIONS,
+            filter_data(films, wish),
+            Filters,
+            effort,
+            "filters",
+            request_id,
         )
-        if shortlist is None or isinstance(shortlist, ConsentNeeded):
-            return shortlist
+        if response is None:
+            return
+        filters, completion, started = response
+        log(
+            model,
+            wish,
+            "ok",
+            started,
+            completion,
+            step="filters",
+            request_id=request_id,
+        )
+
+    shortlist = candidates(wish, films, filters=filters)
+    unverified = {}
+    if shortlist and filters.semantic_requirements:
+        assessment = assess_candidates(
+            client,
+            model,
+            wish,
+            filters,
+            shortlist,
+            effort,
+            request_id,
+            consents,
+        )
+        if assessment is None or isinstance(assessment, ConsentNeeded):
+            return assessment
+        shortlist, unverified = assessment
     if not shortlist:
         result = Recommendation(
             status="no_match",
             reason="В каталоге нет фильма, соответствующего заданным ограничениям.",
         )
+        result._filters = filters
         print(result.reason)
         log(model, wish, "no_match", time.time(), step="choice", request_id=request_id)
         return result
 
     data = json.dumps(
-        {"каталог": shortlist, "фильтры": filters.model_dump(), "запрос": wish},
+        {
+            "каталог": shortlist,
+            "фильтры": filters.model_dump(),
+            "запрос": wish,
+            "неподтверждённые_условия": {
+                film["id"]: unverified.get(film["id"], []) for film in shortlist
+            },
+        },
         ensure_ascii=False,
     )
     response = parse_response(
@@ -338,6 +378,7 @@ def pick(client, model, films, wish, effort="none"):
         return
 
     result, completion, started = response
+    result._filters = filters
     print(f"\nМодель: {model}")
     if result.status == "ok":
         if not (1 <= len(result.picks) <= 3):
@@ -388,6 +429,18 @@ def pick(client, model, films, wish, effort="none"):
             )
             return
 
+        pending = {
+            condition
+            for film_id in seen_ids
+            for condition in unverified.get(film_id, ())
+        }
+        result._unverified = tuple(
+            dict.fromkeys(
+                condition
+                for condition in filters.semantic_requirements
+                if condition in pending
+            )
+        )
         rank = {
             film["id"]: preference_score(film, filters) for film, _ in validated_picks
         }

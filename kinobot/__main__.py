@@ -16,7 +16,9 @@ def main():
         api = Telegram(config.telegram_base, config.telegram_token)
         username = api.call("getMe")["username"]
         search = Search(OpenAI(api_key=config.openai_key), config.films)
-        router = Router(search, username, reset=search.reset)
+        router = Router(
+            search, username, reset=search.reset, follow_up=search.follow_up
+        )
         poll(api, router)
     except (StartupError, TelegramError) as error:
         print(error, file=sys.stderr)

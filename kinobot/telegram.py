@@ -32,9 +32,10 @@ class Telegram:
 
 
 class Router:
-    def __init__(self, search, username, *, reset=None):
+    def __init__(self, search, username, *, reset=None, follow_up=None):
         self.search = search
         self.reset = reset
+        self.follow_up = follow_up
         self.username = username.casefold()
 
     def handle(self, update):
@@ -43,12 +44,18 @@ class Router:
         words = text.split(maxsplit=1)
         if not words or "chat" not in message or "from" not in message:
             return
+        chat = message["chat"]["id"]
+        key = (chat, message["from"]["id"])
         command, at, username = words[0].casefold().partition("@")
+        if not command.startswith("/"):
+            if self.follow_up is not None:
+                reply = self.follow_up(key, text.strip())
+                if reply is not None:
+                    return chat, reply
+            return
         if command != "/search" or (at and username != self.username):
             return
-        chat = message["chat"]["id"]
         query = words[1].strip() if len(words) > 1 else ""
-        key = (chat, message["from"]["id"])
         if not query:
             if self.reset is not None:
                 self.reset(key)

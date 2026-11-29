@@ -12,6 +12,8 @@ NO_MATCH = "В каталоге нет совпадений. Измените з
 class SearchSession:
     query: str
     pending: tuple[str, ...] = ()
+    filters: kino.Filters | None = None
+    consents: set[str] = field(default_factory=set)
     seen: set[str] = field(default_factory=set)
 
 
@@ -28,6 +30,23 @@ class Search:
 
     def __call__(self, key, query):
         session = self.sessions[key] = SearchSession(query)
+        return self.run(key, session)
+
+    def follow_up(self, key, text):
+        session = self.sessions.get(key)
+        if session is None or not session.pending:
+            return
+        answer = text.casefold().strip(" .!?")
+        if answer in {"нет", "отказываюсь", "не согласен", "не согласна"}:
+            session.pending = ()
+            return "Измените запрос и попробуйте снова."
+        if answer not in {"да", "согласен", "согласна", "продолжить"}:
+            return "Ответьте явно: «да» для продолжения или «нет» для отказа."
+        session.consents.update(session.pending)
+        session.pending = ()
+        return self.run(key, session)
+
+    def run(self, key, session):
         try:
             return self.recommend(session)
         except Exception:  # noqa: BLE001 - isolate failures at the model boundary
@@ -36,8 +55,12 @@ class Search:
 
     def recommend(self, session):
         query = session.query
-        result = kino.pick(self.client, kino.MODEL, self.films, query)
+        options = {}
+        if session.filters is not None:
+            options = {"filters": session.filters, "consents": session.consents}
+        result = kino.pick(self.client, kino.MODEL, self.films, query, **options)
         if isinstance(result, kino.ConsentNeeded):
+            session.filters = result.filters
             session.pending = result.conditions
             names = "; ".join(session.pending)
             return f"Каталог не позволяет подтвердить: {names}. Продолжить без гарантии? Ответьте «да» или «нет»."
@@ -45,6 +68,7 @@ class Search:
             result.picks, list
         ):
             raise TypeError("Некорректный тип выдачи подбора")
+        session.filters = result._filters
         if result.status == "no_match" and not result.picks:
             return NO_MATCH
         if result.status != "ok" or not 1 <= len(result.picks) <= 3:
@@ -65,6 +89,9 @@ class Search:
                 raise ValueError("Некорректный фильм в выдаче")
             seen.add(pick.film_id)
         reply = "\n\n".join(self.format_film(pick) for pick in result.picks)
+        if result._unverified:
+            conditions = "; ".join(result._unverified)
+            reply += f"\n\nБез гарантии по условиям: {conditions}."
         session.seen.update(seen)
         return reply
 
