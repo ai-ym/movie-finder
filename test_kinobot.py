@@ -266,7 +266,7 @@ def test_search_state_isolation_and_reset(monkeypatch):
     assert not Search(object(), films).sessions
 
 
-@pytest.mark.parametrize("conflict", [False, True])
+@pytest.mark.parametrize("conflict", [False, True, "unsupported_confirmation"])
 def test_unverifiable_requirement_pauses_search(monkeypatch, tmp_path, conflict):
     import kino
     from kinobot.search import Search
@@ -274,7 +274,7 @@ def test_unverifiable_requirement_pauses_search(monkeypatch, tmp_path, conflict)
     monkeypatch.chdir(tmp_path)
     requirement = "без жестоких сцен"
     description = (
-        "Показаны жестокие сцены." if conflict else "Герой возвращается домой."
+        "Показаны жестокие сцены." if conflict is True else "Герой возвращается домой."
     )
     film = {"id": "f", "title": "Фильм", "year": 2000, "description": description}
     monkeypatch.setattr(kino, "candidates", lambda wish, films, **kw: films)
@@ -289,7 +289,16 @@ def test_unverifiable_requirement_pauses_search(monkeypatch, tmp_path, conflict)
         elif step == "assessment":
             assert json.loads(data)["описания"] == {"f": description}
             result = schema(
-                conditions=[{"conflicts": ["f"] if conflict else [], "confirmed": []}]
+                conditions=[
+                    {
+                        "conflicts": ["f"] if conflict is True else [],
+                        "confirmed": [
+                            {"film_id": "f", "quote": "В фильме нет жестоких сцен."}
+                        ]
+                        if conflict == "unsupported_confirmation"
+                        else [],
+                    }
+                ]
             )
         else:
             result = schema(
@@ -307,7 +316,7 @@ def test_unverifiable_requirement_pauses_search(monkeypatch, tmp_path, conflict)
     reply = Search(object(), [film])((10, 20), requirement)
     assert calls == ["filters", "assessment"]
     assert "Фильм (2000)" not in reply
-    if conflict:
+    if conflict is True:
         assert "нет совпадений" in reply
     else:
         assert requirement in reply and "Продолжить" in reply
@@ -464,3 +473,102 @@ def test_more_results_exclude_seen_films(monkeypatch):
     reply = router.handle(update("ещё"))[1]
     assert "Новые подходящие фильмы закончились" in reply and "/search" in reply
     assert calls == [["0", "1", "2", "3"], ["1", "2", "3"]]
+
+
+def test_bot_search_end_to_end(monkeypatch, tmp_path):
+    import io
+    from types import SimpleNamespace
+
+    import kino
+    from kinobot import __main__, telegram
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "telegram-test")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-test")
+    monkeypatch.setenv("TELEGRAM_API_BASE", "http://telegram.test")
+    incoming = [
+        {"update_id": index, **update(message)}
+        for index, message in enumerate(
+            ["/search до 120 минут, без жестоких сцен", "да", "ещё, но повеселее"], 1
+        )
+    ]
+    replies = []
+
+    def urlopen(request, **kwargs):
+        assert request.full_url.startswith("http://telegram.test/bottelegram-test/")
+        method = request.full_url.rsplit("/", 1)[1]
+        params = json.loads(request.data)
+        if method == "getMe":
+            result = {"username": "kinobot"}
+        elif method == "sendMessage":
+            assert params["chat_id"] == 10
+            replies.append(params["text"])
+            result = {}
+        else:
+            assert method == "getUpdates"
+            assert params["offset"] == (len(replies) + 1 if replies else 0)
+            if not incoming:
+                raise KeyboardInterrupt
+            result = [incoming.pop(0)]
+        return io.BytesIO(json.dumps({"ok": True, "result": result}).encode())
+
+    def parse(*, model, messages, response_format, **kwargs):
+        assert model == "gpt-6-luna"
+        data = json.loads(messages[-1]["content"])
+        if response_format is kino.Filters:
+            parsed = kino.Filters(
+                max_minutes=120, semantic_requirements=["без жестоких сцен"]
+            )
+        elif response_format is kino.Assessment:
+            parsed = kino.Assessment(
+                conditions=[kino.ConditionAssessment(confirmed=[], conflicts=[])]
+            )
+        elif response_format is kino.Refinement:
+            parsed = kino.Refinement(
+                changed=["semantic_preferences"],
+                values=kino.Filters(semantic_preferences=["весёлый"]),
+            )
+        else:
+            assert response_format is kino.Recommendation
+            assert all(film["minutes"] <= 120 for film in data["каталог"])
+            expected = "kz-01" if len(replies) == 1 else "kz-02"
+            if expected == "kz-02":
+                assert not any(film["id"] == "kz-01" for film in data["каталог"])
+                assert data["фильтры"]["semantic_preferences"] == ["весёлый"]
+            film = next(film for film in data["каталог"] if film["id"] == expected)
+            parsed = kino.Recommendation(
+                status="ok",
+                reason="",
+                picks=[
+                    kino.FilmPick(
+                        film_id=film["id"],
+                        plot="У героя начинается новое испытание.",
+                        why="Фильм укладывается в лимит.",
+                    )
+                ],
+            )
+        return SimpleNamespace(
+            id="test",
+            usage=None,
+            choices=[
+                SimpleNamespace(message=SimpleNamespace(refusal=None, parsed=parsed))
+            ],
+        )
+
+    def client(api_key):
+        assert api_key == "openai-test"
+        return SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(parse=parse))
+        )
+
+    def candidates(wish, films, *, filters):
+        return [f for f in films if kino.matches_filters(f, filters)]
+
+    monkeypatch.setattr(telegram, "urlopen", urlopen)
+    monkeypatch.setattr(__main__, "OpenAI", client)
+    monkeypatch.setattr(kino, "candidates", candidates)
+    assert __main__.main() == 0
+    assert "без жестоких сцен" in replies[0] and "Продолжить" in replies[0]
+    assert "Рэкетир (2007)" in replies[1] and "Без гарантии" in replies[1]
+    assert "Шал (2012)" in replies[2] and "Рэкетир" not in replies[2]
+    assert not (tmp_path / "calls.jsonl").exists()

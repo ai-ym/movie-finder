@@ -52,20 +52,21 @@ class Search:
 
     def run(self, key, session, *, refinement=None):
         try:
-            if session.seen and len(session.seen) == len(self.by_id):
-                return EXHAUSTED
-            if refinement is not None:
-                session.filters = kino.refine(
-                    self.client,
-                    self.films,
-                    session.filters or kino.Filters(),
-                    refinement,
-                )
-                session.consents.intersection_update(
-                    session.filters.semantic_requirements
-                )
-                session.refinements.append(refinement)
-            return self.recommend(session)
+            with kino.without_cli_reporting():
+                if session.seen and len(session.seen) == len(self.by_id):
+                    return EXHAUSTED
+                if refinement is not None:
+                    session.filters = kino.refine(
+                        self.client,
+                        self.films,
+                        session.filters or kino.Filters(),
+                        refinement,
+                    )
+                    session.consents.intersection_update(
+                        session.filters.semantic_requirements
+                    )
+                    session.refinements.append(refinement)
+                return self.recommend(session)
         except Exception:  # noqa: BLE001 - isolate failures at the model boundary
             self.reset(key)
             return PICK_ERROR

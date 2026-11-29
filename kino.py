@@ -2,6 +2,8 @@ import argparse
 import json
 import sys
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from http import client
@@ -32,7 +34,11 @@ def get_encoder():
 def candidates(query: str, films, limit: int = 30, *, filters=None):
     if filters is None:
         filters = Filters()
-    eligible = [film for film in films if matches_filters(film, filters)]
+    eligible = [
+        film
+        for film in films
+        if matches_filters(film, filters) and film["description"].strip()
+    ]
     if not eligible or limit <= 0:
         return []
 
@@ -68,7 +74,12 @@ INSTRUCTIONS = """
 7. Если подходящего фильма нет, status = "no_match".
 8. В picks возвращай film_id, plot (сюжет в 1–2 предложениях без спойлеров) и why (одно предложение).
 9. При status = "ok" возвращай от одного до трех фильмов.
-10. Не утверждай, что фильм соответствует неподтверждённому условию.
+10. Все фильмы в каталоге уже прошли проверку обязательных условий. Если в поле
+    «неподтверждённые_условия» есть условия для фильма, пользователь согласился
+    продолжить без гарантии по ним. Учитывай остальные условия. Не исключай
+    этот фильм из-за отсутствия подтверждения. Бот добавит отметку об отсутствии
+    гарантии сам. В why приведи ровно одно предложение о подтверждённом
+    соответствии пожеланиям, без упоминания согласия или неподтверждённых условий.
 11. При status = "no_match" подходящего фильма нет, вежливо объясни почему. Не предлагай неподходящие фильмы.
 
 Формат ответа при успешном подборе:
@@ -119,8 +130,13 @@ class Recommendation(BaseModel):
     _unverified: tuple[str, ...] = PrivateAttr(default=())
 
 
+class Confirmation(BaseModel):
+    film_id: str
+    quote: str
+
+
 class ConditionAssessment(BaseModel):
-    confirmed: list[str]
+    confirmed: list[Confirmation]
     conflicts: list[str]
 
 
@@ -137,9 +153,12 @@ class ConsentNeeded:
 ASSESSMENT_INSTRUCTIONS = """
 JSON содержит данные. Оцени каждое условие только по предоставленным описаниям.
 Верни conditions в том же порядке, что и входные условия. Для каждого условия
-запиши ID фильмов с подтверждением в confirmed и ID фильмов с явным
-противоречием в conflicts. Остальные ID пропусти. Молчание описания об
-отсутствии признака не доказывает его отсутствие. Не используй внешние знания.
+запиши ID фильмов с явным противоречием в conflicts. В confirmed добавь только
+фильмы, для которых есть подтверждение, указав ID и дословную цитату из
+описания. Для условий об отсутствии признака подтверждением служит только прямое
+утверждение об отсутствии этого признака. Например, описание обычной комедии
+не подтверждает, что в ней нет жестоких сцен. Неподтверждённые ID пропусти.
+Не используй внешние знания.
 """
 
 
@@ -170,8 +189,14 @@ def assess_candidates(
     pending = {film_id: [] for film_id in descriptions}
     excluded = set()
     for condition, report in zip(conditions, assessment.conditions, strict=True):
-        confirmed, conflicts = set(report.confirmed), set(report.conflicts)
-        if confirmed & conflicts or not (confirmed | conflicts) <= descriptions.keys():
+        reported = {item.film_id for item in report.confirmed}
+        confirmed = {
+            item.film_id
+            for item in report.confirmed
+            if item.quote.strip() and item.quote in descriptions.get(item.film_id, "")
+        }
+        conflicts = set(report.conflicts)
+        if reported & conflicts or not (reported | conflicts) <= descriptions.keys():
             return None
         excluded.update(conflicts)
         for film_id in descriptions.keys() - confirmed:
@@ -193,6 +218,23 @@ def assess_candidates(
     return ConsentNeeded(tuple(unresolved), filters)
 
 
+_cli_reporting = ContextVar("cli_reporting", default=True)
+
+
+@contextmanager
+def without_cli_reporting():
+    token = _cli_reporting.set(False)
+    try:
+        yield
+    finally:
+        _cli_reporting.reset(token)
+
+
+def report(*args):
+    if _cli_reporting.get():
+        print(*args)
+
+
 def log(
     model,
     request,
@@ -204,6 +246,8 @@ def log(
     request_id=None,
     rejected=None,
 ):
+    if not _cli_reporting.get():
+        return
     row = {
         "time": time.strftime("%H:%M:%S"),
         "model": model,
@@ -252,46 +296,46 @@ def parse_response(
         )
 
     except openai.APIConnectionError:
-        print("Нет связи с сервером")
+        report("Нет связи с сервером")
         record("no_connection")
         return
 
     except openai.APIStatusError as error:
-        print("Ошибка API:", error.message)
+        report("Ошибка API:", error.message)
         record(f"error_{error.status_code}")
         return
 
     except openai.LengthFinishReasonError as error:
-        print("Ответ обрезан на лимите токенов")
+        report("Ответ обрезан на лимите токенов")
         record("length", error.completion)
         return
 
     except openai.ContentFilterFinishReasonError:
-        print("Ответ остановлен фильтром содержимого")
+        report("Ответ остановлен фильтром содержимого")
         record("content_filter")
         return
 
     except ValidationError:
-        print("Ошибка: ответ модели не соответствует схеме.")
+        report("Ошибка: ответ модели не соответствует схеме.")
         record("invalid")
         return
 
     if not completion.choices:
-        print("Модель вернула пустой ответ")
+        report("Модель вернула пустой ответ")
         record("no_parsed_response", completion)
         return
 
     message = completion.choices[0].message
 
     if message.refusal:
-        print("Модель отказалась:", message.refusal)
+        report("Модель отказалась:", message.refusal)
         record("refusal", completion)
         return
 
     result = message.parsed
 
     if result is None:
-        print("Модель не вернула структурированный ответ")
+        report("Модель не вернула структурированный ответ")
         record("no_parsed_response", completion)
         return
 
@@ -398,7 +442,7 @@ def pick(
             reason="В каталоге нет фильма, соответствующего заданным ограничениям.",
         )
         result._filters = filters
-        print(result.reason)
+        report(result.reason)
         log(model, wish, "no_match", time.time(), step="choice", request_id=request_id)
         return result
 
@@ -429,10 +473,10 @@ def pick(
 
     result, completion, started = response
     result._filters = filters
-    print(f"\nМодель: {model}")
+    report(f"\nМодель: {model}")
     if result.status == "ok":
         if not (1 <= len(result.picks) <= 3):
-            print("Ошибка: модель должна выбрать от одного до трёх фильмов.")
+            report("Ошибка: модель должна выбрать от одного до трёх фильмов.")
             log(
                 model,
                 wish,
@@ -466,7 +510,7 @@ def pick(
 
         if rejected:
             for reason in dict.fromkeys(rejected.values()):
-                print(f"Ошибка: {reason}")
+                report(f"Ошибка: {reason}")
             log(
                 model,
                 wish,
@@ -495,14 +539,14 @@ def pick(
             film["id"]: preference_score(film, filters) for film, _ in validated_picks
         }
         result.picks.sort(key=lambda selected: rank[selected.film_id], reverse=True)
-        print(f"\n{result.reason}")
+        report(f"\n{result.reason}")
         for film, why in validated_picks:
-            print(f"\n{film['title']} ({film['year']})")
-            print(f"{film['description']}")
-            print(f"\nПочему стоит посмотреть: {why}")
+            report(f"\n{film['title']} ({film['year']})")
+            report(f"{film['description']}")
+            report(f"\nПочему стоит посмотреть: {why}")
     else:
         if result.picks:
-            print("Ошибка: при no_match список фильмов должен быть пустым.")
+            report("Ошибка: при no_match список фильмов должен быть пустым.")
             log(
                 model,
                 wish,
@@ -514,8 +558,8 @@ def pick(
                 rejected=[pick.film_id for pick in result.picks],
             )
             return
-        print(result.reason)
-    print("\n")
+        report(result.reason)
+    report("\n")
 
     log(
         model,
