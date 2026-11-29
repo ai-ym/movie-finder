@@ -1,26 +1,29 @@
-from http import client
 import argparse
-from functools import lru_cache
 import json
-from random import random
 import sys
 import time
+from functools import lru_cache
+from http import client
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
 import openai
 from dotenv import load_dotenv
 from openai import OpenAI
 from pydantic import BaseModel, Field, ValidationError
-from typing import Literal
-from pathlib import Path
-from uuid import uuid4
+
 from guardrails import filter_instructions, matches_filters
 
 load_dotenv()
 
 catalog = Path(__file__).resolve().parent / "data" / "films_big.json"
 
+
 @lru_cache(maxsize=1)
 def get_encoder():
     from sentence_transformers import SentenceTransformer
+
     device = "cpu" if sys.platform == "darwin" else None
     return SentenceTransformer("paraphrase-multilingual-MiniLM-L12-v2", device=device)
 
@@ -37,8 +40,10 @@ def candidates(query: str, films, limit: int = 30, *, filters=None):
     film_embeddings = encoder.encode(descriptions, normalize_embeddings=True)
     query_embedding = encoder.encode(query, normalize_embeddings=True)
     scores = film_embeddings @ query_embedding
-    ranked = sorted(zip(eligible, scores, strict=True), key=lambda item: item[1], reverse=True)
-    return [film for film, _ in ranked[:min(limit, 30)]]
+    ranked = sorted(
+        zip(eligible, scores, strict=True), key=lambda item: item[1], reverse=True
+    )
+    return [film for film, _ in ranked[: min(limit, 30)]]
 
 
 MODEL = "gpt-6-luna"
@@ -73,6 +78,7 @@ INSTRUCTIONS = """
 
 """
 
+
 class Filters(BaseModel):
     max_minutes: int | None = None
     year_from: int | None = None
@@ -86,14 +92,24 @@ class FilmPick(BaseModel):
     film_id: str
     why: str
 
+
 class Recommendation(BaseModel):
     status: Literal["ok", "no_match"]
     reason: str
     picks: list[FilmPick] = Field(default_factory=list, max_length=3)
 
 
-def log(model, request, outcome, started, completion=None, *,
-        step="choice", request_id=None, rejected=None):
+def log(
+    model,
+    request,
+    outcome,
+    started,
+    completion=None,
+    *,
+    step="choice",
+    request_id=None,
+    rejected=None,
+):
     row = {
         "time": time.strftime("%H:%M:%S"),
         "model": model,
@@ -114,19 +130,20 @@ def log(model, request, outcome, started, completion=None, *,
         price_in, price_out = PRICE.get(model, (0, 0))
         row["id"] = completion.id
         row["usage"] = usage.model_dump()
-        row["usd"] = (usage.prompt_tokens * price_in
-                      + usage.completion_tokens * price_out) / 1_000_000
+        row["usd"] = (
+            usage.prompt_tokens * price_in + usage.completion_tokens * price_out
+        ) / 1_000_000
     with open("calls.jsonl", "a", encoding="utf-8") as file:
         file.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def parse_response(client, model, wish, instructions, data, schema,
-                   effort, step, request_id):
+def parse_response(
+    client, model, wish, instructions, data, schema, effort, step, request_id
+):
     started = time.time()
 
     def record(outcome, completion=None):
-        log(model, wish, outcome, started, completion,
-            step=step, request_id=request_id)
+        log(model, wish, outcome, started, completion, step=step, request_id=request_id)
 
     try:
         completion = client.chat.completions.parse(
@@ -190,8 +207,15 @@ def parse_response(client, model, wish, instructions, data, schema,
 def pick(client, model, films, wish, effort="none"):
     request_id = uuid4().hex
     response = parse_response(
-        client, model, wish, filter_instructions(films),
-        f"<запрос>{wish}</запрос>", Filters, effort, "filters", request_id,
+        client,
+        model,
+        wish,
+        filter_instructions(films),
+        f"<запрос>{wish}</запрос>",
+        Filters,
+        effort,
+        "filters",
+        request_id,
     )
     if response is None:
         return
@@ -199,16 +223,24 @@ def pick(client, model, films, wish, effort="none"):
     filters, completion, started = response
     genres = {genre for film in films for genre in film["genres"]}
     languages = {language for film in films for language in film["languages"]}
-    if (not set(filters.languages or []).issubset(languages)
-            or not set(filters.exclude_genres or []).issubset(genres)
-            or not set(filters.must_genres or []).issubset(genres)):
+    if (
+        not set(filters.languages or []).issubset(languages)
+        or not set(filters.exclude_genres or []).issubset(genres)
+        or not set(filters.must_genres or []).issubset(genres)
+    ):
         print("Ошибка: жанры или языки фильтров отсутствуют в каталоге.")
-        log(model, wish, "invalid", started, completion,
-            step="filters", request_id=request_id)
+        log(
+            model,
+            wish,
+            "invalid",
+            started,
+            completion,
+            step="filters",
+            request_id=request_id,
+        )
         return
 
-    log(model, wish, "ok", started, completion,
-        step="filters", request_id=request_id)
+    log(model, wish, "ok", started, completion, step="filters", request_id=request_id)
     shortlist = candidates(wish, films, filters=filters)
     if not shortlist:
         result = Recommendation(
@@ -216,8 +248,7 @@ def pick(client, model, films, wish, effort="none"):
             reason="В каталоге нет фильма, соответствующего заданным ограничениям.",
         )
         print(result.reason)
-        log(model, wish, "no_match", time.time(),
-            step="choice", request_id=request_id)
+        log(model, wish, "no_match", time.time(), step="choice", request_id=request_id)
         return result
 
     data = (
@@ -226,8 +257,15 @@ def pick(client, model, films, wish, effort="none"):
         f"<запрос>{wish}</запрос>"
     )
     response = parse_response(
-        client, model, wish, INSTRUCTIONS, data, Recommendation,
-        effort, "choice", request_id,
+        client,
+        model,
+        wish,
+        INSTRUCTIONS,
+        data,
+        Recommendation,
+        effort,
+        "choice",
+        request_id,
     )
     if response is None:
         return
@@ -237,9 +275,16 @@ def pick(client, model, films, wish, effort="none"):
     if result.status == "ok":
         if not (1 <= len(result.picks) <= 3):
             print("Ошибка: модель должна выбрать от одного до трёх фильмов.")
-            log(model, wish, "invalid", started, completion,
-                step="choice", request_id=request_id,
-                rejected=[pick.film_id for pick in result.picks])
+            log(
+                model,
+                wish,
+                "invalid",
+                started,
+                completion,
+                step="choice",
+                request_id=request_id,
+                rejected=[pick.film_id for pick in result.picks],
+            )
             return
 
         seen_ids = set()
@@ -264,8 +309,16 @@ def pick(client, model, films, wish, effort="none"):
         if rejected:
             for reason in dict.fromkeys(rejected.values()):
                 print(f"Ошибка: {reason}")
-            log(model, wish, "invalid", started, completion,
-                step="choice", request_id=request_id, rejected=list(rejected))
+            log(
+                model,
+                wish,
+                "invalid",
+                started,
+                completion,
+                step="choice",
+                request_id=request_id,
+                rejected=list(rejected),
+            )
             return
 
         print(f"\n{result.reason}")
@@ -276,18 +329,31 @@ def pick(client, model, films, wish, effort="none"):
     else:
         if result.picks:
             print("Ошибка: при no_match список фильмов должен быть пустым.")
-            log(model, wish, "invalid", started, completion,
-                step="choice", request_id=request_id,
-                rejected=[pick.film_id for pick in result.picks])
+            log(
+                model,
+                wish,
+                "invalid",
+                started,
+                completion,
+                step="choice",
+                request_id=request_id,
+                rejected=[pick.film_id for pick in result.picks],
+            )
             return
         print(result.reason)
-    print(f"\n")
+    print("\n")
 
-    log(model, wish, result.status, started, completion,
-        step="choice", request_id=request_id)
+    log(
+        model,
+        wish,
+        result.status,
+        started,
+        completion,
+        step="choice",
+        request_id=request_id,
+    )
 
     return result
-
 
 
 if __name__ == "__main__":
@@ -299,10 +365,7 @@ if __name__ == "__main__":
         films = json.load(file)
 
     client = OpenAI()
-    local = OpenAI(
-        base_url="http://127.0.0.1:11434/v1",
-        api_key="ollama"
-    )
+    local = OpenAI(base_url="http://127.0.0.1:11434/v1", api_key="ollama")
 
     wish = " ".join(args.wish) or "любой фильм"
 

@@ -28,30 +28,28 @@ def filter_instructions(films):
 10. languages — достаточно одного из перечисленных языков фильма.
 """
 
+
 def matches_filters(film, filters):
 
-    if filters.max_minutes is not None:
-        if film["minutes"] > filters.max_minutes:
-            return False
+    if filters.max_minutes is not None and film["minutes"] > filters.max_minutes:
+        return False
 
-    if filters.year_from is not None:
-        if film["year"] < filters.year_from:
-            return False
+    if filters.year_from is not None and film["year"] < filters.year_from:
+        return False
 
-    if filters.year_to is not None:
-        if film["year"] > filters.year_to:
-            return False
+    if filters.year_to is not None and film["year"] > filters.year_to:
+        return False
 
-    if filters.languages is not None:
-        if not set(filters.languages).intersection(film["languages"]):
-            return False
+    if filters.languages is not None and not set(filters.languages).intersection(
+        film["languages"]
+    ):
+        return False
 
-    if filters.exclude_genres is not None:
-        if set(filters.exclude_genres).intersection(film["genres"]):
-            return False
+    if filters.exclude_genres is not None and set(filters.exclude_genres).intersection(
+        film["genres"]
+    ):
+        return False
 
-    if filters.must_genres is not None:
-        if not set(filters.must_genres).issubset(film["genres"]):
-            return False
-
-    return True
+    return filters.must_genres is None or set(filters.must_genres).issubset(
+        film["genres"]
+    )

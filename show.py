@@ -48,7 +48,9 @@ def main():
         print("Журнал пуст.")
         return
 
-    print("Модель | Запросы | Вызовы API | ok | no_match | invalid | Ошибки | Секунды | USD")
+    print(
+        "Модель | Запросы | Вызовы API | ok | no_match | invalid | Ошибки | Секунды | USD"
+    )
     for model, total in sorted(totals.items()):
         print(
             f"{model} | {total['requests']} | {total['calls']} | "
