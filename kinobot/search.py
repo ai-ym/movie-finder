@@ -11,6 +11,7 @@ NO_MATCH = "В каталоге нет совпадений. Измените з
 @dataclass
 class SearchSession:
     query: str
+    pending: tuple[str, ...] = ()
     seen: set[str] = field(default_factory=set)
 
 
@@ -36,6 +37,10 @@ class Search:
     def recommend(self, session):
         query = session.query
         result = kino.pick(self.client, kino.MODEL, self.films, query)
+        if isinstance(result, kino.ConsentNeeded):
+            session.pending = result.conditions
+            names = "; ".join(session.pending)
+            return f"Каталог не позволяет подтвердить: {names}. Продолжить без гарантии? Ответьте «да» или «нет»."
         if not isinstance(result, kino.Recommendation) or not isinstance(
             result.picks, list
         ):

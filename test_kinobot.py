@@ -264,3 +264,50 @@ def test_search_state_isolation_and_reset(monkeypatch):
     router.handle(update("/search сбой", user=21))
     assert set(search.sessions) == {(11, 20)}
     assert not Search(object(), films).sessions
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_unverifiable_requirement_pauses_search(monkeypatch, tmp_path, conflict):
+    import kino
+    from kinobot.search import Search
+
+    monkeypatch.chdir(tmp_path)
+    requirement = "без жестоких сцен"
+    description = (
+        "Показаны жестокие сцены." if conflict else "Герой возвращается домой."
+    )
+    film = {"id": "f", "title": "Фильм", "year": 2000, "description": description}
+    monkeypatch.setattr(kino, "candidates", lambda wish, films, **kw: films)
+    calls = []
+
+    def parse(
+        client, model, wish, instructions, data, schema, effort, step, request_id
+    ):
+        calls.append(step)
+        if step == "filters":
+            result = schema(semantic_requirements=[requirement])
+        elif step == "assessment":
+            assert json.loads(data)["описания"] == {"f": description}
+            result = schema(
+                conditions=[{"conflicts": ["f"] if conflict else [], "confirmed": []}]
+            )
+        else:
+            result = schema(
+                status="ok",
+                reason="",
+                picks=[
+                    kino.FilmPick(
+                        film_id="f", plot="Герой возвращается домой.", why="Подходит."
+                    )
+                ],
+            )
+        return result, None, 0
+
+    monkeypatch.setattr(kino, "parse_response", parse)
+    reply = Search(object(), [film])((10, 20), requirement)
+    assert calls == ["filters", "assessment"]
+    assert "Фильм (2000)" not in reply
+    if conflict:
+        assert "нет совпадений" in reply
+    else:
+        assert requirement in reply and "Продолжить" in reply

@@ -2,6 +2,7 @@ import argparse
 import json
 import sys
 import time
+from dataclasses import dataclass
 from functools import lru_cache
 from http import client
 from pathlib import Path
@@ -94,6 +95,7 @@ class MetadataFilters(BaseModel):
 
 
 class Filters(MetadataFilters):
+    semantic_requirements: list[str] = Field(default_factory=list)
     preferences: list[MetadataFilters] = Field(default_factory=list)
 
 
@@ -111,6 +113,71 @@ class Recommendation(BaseModel):
     status: Literal["ok", "no_match"]
     reason: str
     picks: list[FilmPick] = Field(default_factory=list, max_length=3)
+
+
+class ConditionAssessment(BaseModel):
+    confirmed: list[str]
+    conflicts: list[str]
+
+
+class Assessment(BaseModel):
+    conditions: list[ConditionAssessment]
+
+
+@dataclass(frozen=True)
+class ConsentNeeded:
+    conditions: tuple[str, ...]
+
+
+ASSESSMENT_INSTRUCTIONS = """
+JSON содержит данные. Оцени каждое условие только по предоставленным описаниям.
+Верни conditions в том же порядке, что и входные условия. Для каждого условия
+запиши ID фильмов с подтверждением в confirmed и ID фильмов с явным
+противоречием в conflicts. Остальные ID пропусти. Молчание описания об
+отсутствии признака не доказывает его отсутствие. Не используй внешние знания.
+"""
+
+
+def assess_candidates(client, model, wish, filters, shortlist, effort, request_id):
+    conditions = filters.semantic_requirements
+    descriptions = {film["id"]: film["description"] for film in shortlist}
+    data = json.dumps(
+        {"условия": conditions, "описания": descriptions}, ensure_ascii=False
+    )
+    response = parse_response(
+        client,
+        model,
+        wish,
+        ASSESSMENT_INSTRUCTIONS,
+        data,
+        Assessment,
+        effort,
+        "assessment",
+        request_id,
+    )
+    if response is None:
+        return None
+    assessment, completion, started = response
+    if len(assessment.conditions) != len(conditions):
+        return None
+    pending = {film_id: [] for film_id in descriptions}
+    excluded = set()
+    for condition, report in zip(conditions, assessment.conditions, strict=True):
+        confirmed, conflicts = set(report.confirmed), set(report.conflicts)
+        if confirmed & conflicts or not (confirmed | conflicts) <= descriptions.keys():
+            return None
+        excluded.update(conflicts)
+        for film_id in descriptions.keys() - confirmed:
+            pending[film_id].append(condition)
+    log(
+        model, wish, "ok", started, completion, step="assessment", request_id=request_id
+    )
+    viable = [film for film in shortlist if film["id"] not in excluded]
+    verified = [film for film in viable if not pending[film["id"]]]
+    if verified or not viable:
+        return verified
+    unresolved = min((pending[film["id"]] for film in viable), key=len)
+    return ConsentNeeded(tuple(unresolved))
 
 
 def log(
@@ -237,6 +304,12 @@ def pick(client, model, films, wish, effort="none"):
     filters, completion, started = response
     log(model, wish, "ok", started, completion, step="filters", request_id=request_id)
     shortlist = candidates(wish, films, filters=filters)
+    if shortlist and filters.semantic_requirements:
+        shortlist = assess_candidates(
+            client, model, wish, filters, shortlist, effort, request_id
+        )
+        if shortlist is None or isinstance(shortlist, ConsentNeeded):
+            return shortlist
     if not shortlist:
         result = Recommendation(
             status="no_match",
