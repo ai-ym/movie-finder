@@ -5,6 +5,7 @@ import kino
 PICK_ERROR = (
     "Не удалось выполнить подбор, возможно в нашем каталоге нет фильмов под ваш запрос"
 )
+EXHAUSTED = "Новые подходящие фильмы закончились. Начните новый поиск командой /search."
 NO_MATCH = "В каталоге нет совпадений. Измените запрос и попробуйте снова."
 
 
@@ -51,6 +52,8 @@ class Search:
 
     def run(self, key, session, *, refinement=None):
         try:
+            if session.seen and len(session.seen) == len(self.by_id):
+                return EXHAUSTED
             if refinement is not None:
                 session.filters = kino.refine(
                     self.client,
@@ -76,7 +79,8 @@ class Search:
         options = {}
         if session.filters is not None:
             options = {"filters": session.filters, "consents": session.consents}
-        result = kino.pick(self.client, kino.MODEL, self.films, query, **options)
+        remaining = [film for film in self.films if film["id"] not in session.seen]
+        result = kino.pick(self.client, kino.MODEL, remaining, query, **options)
         if isinstance(result, kino.ConsentNeeded):
             session.filters = result.filters
             session.pending = result.conditions
@@ -88,7 +92,7 @@ class Search:
             raise TypeError("Некорректный тип выдачи подбора")
         session.filters = result._filters
         if result.status == "no_match" and not result.picks:
-            return NO_MATCH
+            return EXHAUSTED if session.seen else NO_MATCH
         if result.status != "ok" or not 1 <= len(result.picks) <= 3:
             raise ValueError("Некорректный статус или число фильмов")
 
@@ -98,6 +102,7 @@ class Search:
                 not isinstance(pick, kino.FilmPick)
                 or not isinstance(pick.film_id, str)
                 or pick.film_id not in self.by_id
+                or pick.film_id in session.seen
                 or pick.film_id in seen
                 or not all(
                     isinstance(text, str) and text.strip()

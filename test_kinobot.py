@@ -419,7 +419,7 @@ def test_follow_up_preserves_other_conditions(monkeypatch, tmp_path):
         return result, None, 0
 
     monkeypatch.setattr(kino, "parse_response", parse)
-    search = Search(object(), [film])
+    search = Search(object(), [film, dict(film, id="g")])
     router = Router(search, "kinobot", reset=search.reset, follow_up=search.follow_up)
     router.handle(update("/search детектив до 100 минут, желательно мрачный"))
     assert router.handle(update("но повеселее"))[0] == 10
@@ -428,3 +428,39 @@ def test_follow_up_preserves_other_conditions(monkeypatch, tmp_path):
     assert revised["фильтры"]["must_genres"] == ["детектив"]
     assert revised["фильтры"]["semantic_preferences"] == ["весёлый"]
     assert "мрачный" not in revised["запрос"]
+
+
+def test_more_results_exclude_seen_films(monkeypatch):
+    import kino
+    from kinobot.search import Search
+    from kinobot.telegram import Router
+
+    films = [{"id": str(i), "title": f"Фильм {i}", "year": 2000 + i} for i in range(4)]
+    calls = []
+    monkeypatch.setattr(
+        kino, "refine", lambda *args: kino.Filters(semantic_preferences=["весёлый"])
+    )
+
+    def pick(client, model, catalog, wish, **kw):
+        ids = [film["id"] for film in catalog]
+        calls.append(ids)
+        selected = catalog[:1] if len(calls) == 1 else catalog[:3]
+        return kino.Recommendation(
+            status="ok" if selected else "no_match",
+            reason="",
+            picks=[
+                kino.FilmPick(film_id=film["id"], plot="Сюжет.", why="Подходит.")
+                for film in selected
+            ],
+        )
+
+    monkeypatch.setattr(kino, "pick", pick)
+    search = Search(object(), films)
+    router = Router(search, "kinobot", reset=search.reset, follow_up=search.follow_up)
+    assert "Фильм 0 (2000)" in router.handle(update("/search комедия"))[1]
+    reply = router.handle(update("ещё три, но повеселее"))[1]
+    assert "Фильм 0" not in reply
+    assert all(f"Фильм {i} ({2000 + i})" in reply for i in (1, 2, 3))
+    reply = router.handle(update("ещё"))[1]
+    assert "Новые подходящие фильмы закончились" in reply and "/search" in reply
+    assert calls == [["0", "1", "2", "3"], ["1", "2", "3"]]
