@@ -18,8 +18,6 @@ from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from guardrails import FILTER_INSTRUCTIONS, filter_data, matches_filters
 
-load_dotenv()
-
 catalog = Path(__file__).resolve().parent / "data" / "films_big.json"
 
 
@@ -70,7 +68,12 @@ INSTRUCTIONS = """
 3. Выбирай фильмы исключительно из предоставленного каталога.
 4. Учитывай жанр, сюжет, атмосферу, год, язык и другие пожелания пользователя.
    При прочих равных выбирай фильмы, которые соответствуют большему числу preferences.
-5. Не придумывай названия, годы, описания и другие сведения о фильмах.
+5. Используй только факты из записи фильма. Поле year — год выпуска, а не
+   время действия. Жанр бери из genres, сюжет — из description; не приписывай
+   фильму отсутствующий в записи жанр. В plot сохраняй, кто совершает
+   действие и с кем оно происходит. Если тон виден только по жанру, назови
+   этот жанр в why. Если настроение не подтверждено, обоснуй выбор другими
+   конкретными фактами из записи.
 6. Если подходящий фильм найден, status = "ok".
 7. Если подходящего фильма нет, status = "no_match".
 8. В picks возвращай film_id, plot (сюжет в 1–2 предложениях без спойлеров) и why (одно предложение).
@@ -80,18 +83,9 @@ INSTRUCTIONS = """
     продолжить без гарантии по ним. Учитывай остальные условия. Не исключай
     этот фильм из-за отсутствия подтверждения. Бот добавит отметку об отсутствии
     гарантии сам. В why приведи ровно одно предложение о подтверждённом
-    соответствии пожеланиям, без упоминания согласия или неподтверждённых условий.
+    соответствии пожеланиям, назвав конкретный жанр, год выпуска,
+    длительность или деталь завязки. Не упоминай согласие или неподтверждённые условия.
 11. При status = "no_match" подходящего фильма нет, вежливо объясни почему. Не предлагай неподходящие фильмы.
-
-Формат ответа при успешном подборе:
-[Название фильма] ([Год]).
-[Краткое описание сюжета из каталога.]
-Почему стоит посмотреть:
-[Объясни в 1–2 предложениях, почему фильм соответствует пожеланиям пользователя.]
-
-Формат ответа, если фильм не найден:
-К сожалению, в каталоге не нашлось фильма, который соответствует твоим пожеланиям.
-[Кратко объясни причину.]
 
 """
 
@@ -220,6 +214,7 @@ def assess_candidates(
 
 
 _cli_reporting = ContextVar("cli_reporting", default=True)
+_call_log = ContextVar("call_log", default=None)
 
 
 @contextmanager
@@ -229,6 +224,17 @@ def without_cli_reporting():
         yield
     finally:
         _cli_reporting.reset(token)
+
+
+@contextmanager
+def capture_calls():
+    rows = []
+    token = _call_log.set(rows)
+    try:
+        with without_cli_reporting():
+            yield rows
+    finally:
+        _call_log.reset(token)
 
 
 def report(*args):
@@ -246,8 +252,10 @@ def log(
     step="choice",
     request_id=None,
     rejected=None,
+    proposed=None,
 ):
-    if not _cli_reporting.get():
+    captured = _call_log.get()
+    if captured is None and not _cli_reporting.get():
         return
     row = {
         "time": time.strftime("%H:%M:%S"),
@@ -260,6 +268,8 @@ def log(
     }
     if outcome == "invalid":
         row["rejected"] = list(rejected or [])
+    if captured is not None and proposed is not None:
+        row["proposed"] = proposed
     if completion is not None:
         row["id"] = completion.id
         usage = completion.usage
@@ -272,6 +282,9 @@ def log(
         row["usd"] = (
             usage.prompt_tokens * price_in + usage.completion_tokens * price_out
         ) / 1_000_000
+    if captured is not None:
+        captured.append(row)
+        return
     with open("calls.jsonl", "a", encoding="utf-8") as file:
         file.write(json.dumps(row, ensure_ascii=False) + "\n")
 
@@ -284,6 +297,7 @@ def parse_response(
     def record(outcome, completion=None):
         log(model, wish, outcome, started, completion, step=step, request_id=request_id)
 
+    options = {"temperature": 0} if model == OLLAMA_MODEL else {}
     try:
         completion = client.chat.completions.parse(
             model=model,
@@ -294,6 +308,7 @@ def parse_response(
             response_format=schema,
             max_completion_tokens=LIMIT,
             reasoning_effort=effort,
+            **options,
         )
 
     except openai.APIConnectionError:
@@ -487,6 +502,7 @@ def pick(
                 step="choice",
                 request_id=request_id,
                 rejected=[pick.film_id for pick in result.picks],
+                proposed=[pick.film_id for pick in result.picks],
             )
             return
 
@@ -521,6 +537,7 @@ def pick(
                 step="choice",
                 request_id=request_id,
                 rejected=list(rejected),
+                proposed=[pick.film_id for pick in result.picks],
             )
             return
 
@@ -557,6 +574,7 @@ def pick(
                 step="choice",
                 request_id=request_id,
                 rejected=[pick.film_id for pick in result.picks],
+                proposed=[pick.film_id for pick in result.picks],
             )
             return
         report(result.reason)
@@ -576,6 +594,7 @@ def pick(
 
 
 if __name__ == "__main__":
+    load_dotenv()
     parser = argparse.ArgumentParser(description="Подобрать фильм из каталога")
     parser.add_argument("--catalog", type=Path, default=catalog)
     parser.add_argument("wish", nargs="*")
@@ -589,4 +608,4 @@ if __name__ == "__main__":
     wish = " ".join(args.wish) or "любой фильм"
 
     pick(client, MODEL, films, wish)
-    pick(local, "qwen3.5:4b", films, wish)
+    pick(local, OLLAMA_MODEL, films, wish)
