@@ -515,6 +515,7 @@ def test_more_results_exclude_seen_films(monkeypatch):
 
 def test_bot_search_end_to_end(monkeypatch, tmp_path):
     import io
+    import os
     from types import SimpleNamespace
 
     import kino
@@ -525,7 +526,8 @@ def test_bot_search_end_to_end(monkeypatch, tmp_path):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "telegram-test")
-    monkeypatch.setenv("OPENAI_API_KEY", "openai-test")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=unused\n", encoding="utf-8")
     monkeypatch.setenv("TELEGRAM_API_BASE", "http://telegram.test")
     incoming = [
         {"update_id": index, **update(message)}
@@ -534,6 +536,7 @@ def test_bot_search_end_to_end(monkeypatch, tmp_path):
         )
     ]
     replies = []
+    delivered = []
 
     def urlopen(request, **kwargs):
         assert request.full_url.startswith("http://telegram.test/bottelegram-test/")
@@ -547,14 +550,16 @@ def test_bot_search_end_to_end(monkeypatch, tmp_path):
             result = {}
         else:
             assert method == "getUpdates"
-            assert params["offset"] == (len(replies) + 1 if replies else 0)
+            assert params["offset"] == (delivered[-1] + 1 if delivered else 0)
             if not incoming:
                 raise KeyboardInterrupt
             result = [incoming.pop(0)]
+            delivered.append(result[0]["update_id"])
         return io.BytesIO(json.dumps({"ok": True, "result": result}).encode())
 
     def parse(*, model, messages, response_format, **kwargs):
         assert model == "qwen3.5:4b"
+        assert kwargs["temperature"] == 0
         data = json.loads(messages[-1]["content"])
         if response_format is kino.Filters:
             parsed = kino.Filters(
@@ -597,6 +602,8 @@ def test_bot_search_end_to_end(monkeypatch, tmp_path):
         )
 
     def client(*, base_url, api_key):
+        if "OPENAI_API_KEY" in os.environ:
+            pytest.fail("The bot loaded an OpenAI key into the environment")
         assert base_url == "http://127.0.0.1:11434/v1"
         assert api_key == "ollama"
         return SimpleNamespace(
@@ -610,6 +617,7 @@ def test_bot_search_end_to_end(monkeypatch, tmp_path):
     monkeypatch.setattr(__main__, "OpenAI", client)
     monkeypatch.setattr(kino, "candidates", candidates)
     assert __main__.main() == 0
+    assert len(replies) == 3
     assert "без жестоких сцен" in replies[0] and "Продолжить" in replies[0]
     first_label = f"{first['title']} ({first['year']})"
     second_label = f"{second['title']} ({second['year']})"

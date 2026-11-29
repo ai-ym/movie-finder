@@ -1,7 +1,8 @@
 import os
 import sys
+from collections import ChainMap
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 from openai import OpenAI
 
 from .config import StartupError, load_configuration
@@ -10,9 +11,13 @@ from .telegram import Router, Telegram, TelegramError, poll
 
 
 def main():
-    load_dotenv()
     try:
-        config = load_configuration(os.environ)
+        file_env = {
+            key: value
+            for key, value in dotenv_values(".env").items()
+            if value is not None
+        }
+        config = load_configuration(ChainMap(os.environ, file_env))
         api = Telegram(config.telegram_base, config.telegram_token)
         username = api.call("getMe")["username"]
         client = OpenAI(base_url="http://127.0.0.1:11434/v1", api_key="ollama")
