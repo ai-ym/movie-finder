@@ -60,3 +60,21 @@ def test_startup_configuration(tmp_path):
         load_configuration(dict(env, TELEGRAM_API_BASE=custom), path).telegram_base
         == custom
     )
+
+
+def update(text, chat=10, user=20):
+    return {"message": {"chat": {"id": chat}, "from": {"id": user}, "text": text}}
+
+
+def test_search_command_routing():
+    from kinobot.telegram import Router
+
+    calls = []
+    router = Router(lambda *args: calls.append(args) or "Ответ", "kinobot")
+    for text in ("/search", "/search   ", "/search@kinobot  "):
+        chat, reply = router.handle(update(text))
+        assert chat == 10 and "/search " in reply and "пожелания" in reply
+    assert not calls
+    assert router.handle(update("/search@other детектив")) is None
+    assert router.handle(update("/search  детектив  ")) == (10, "Ответ")
+    assert calls == [((10, 20), "детектив")]
