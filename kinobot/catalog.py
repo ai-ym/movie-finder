@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-CATALOG = Path(__file__).resolve().parents[1] / "data" / "films.json"
+CATALOG = Path(__file__).resolve().parents[1] / "data" / "films_big.json"
 
 
 class CatalogError(ValueError):
