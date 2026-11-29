@@ -78,3 +78,40 @@ def test_search_command_routing():
     assert router.handle(update("/search@other детектив")) is None
     assert router.handle(update("/search  детектив  ")) == (10, "Ответ")
     assert calls == [((10, 20), "детектив")]
+
+
+@pytest.mark.parametrize("count", range(4))
+def test_search_formats_pick_result(monkeypatch, count):
+    import kino
+    from kinobot.search import Search
+
+    films = [
+        {"id": str(i), "title": f"Каталог {i}", "year": 2000 + i} for i in range(3)
+    ]
+    client = object()
+
+    def pick(actual_client, model, catalog, wish, **options):
+        assert actual_client is client
+        assert model == "gpt-6-luna"
+        assert catalog == films
+        assert wish == "детектив"
+        return kino.Recommendation(
+            status="ok" if count else "no_match",
+            reason="",
+            picks=[
+                kino.FilmPick(
+                    film_id=str(i), why="Подходит.", plot="Начинается расследование."
+                )
+                for i in range(count)
+            ],
+        )
+
+    monkeypatch.setattr(kino, "pick", pick)
+    reply = Search(client, films)((10, 20), "детектив")
+    if count:
+        assert reply.count("Сюжет: Начинается расследование.") == count
+        assert reply.count("Почему подходит: Подходит.") == count
+        for i in range(count):
+            assert f"Каталог {i} ({2000 + i})" in reply
+    else:
+        assert "совпадений" in reply and "Измените запрос" in reply

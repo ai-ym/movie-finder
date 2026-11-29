@@ -2,8 +2,10 @@ import os
 import sys
 
 from dotenv import load_dotenv
+from openai import OpenAI
 
 from .config import StartupError, load_configuration
+from .search import Search
 from .telegram import Router, Telegram, TelegramError, poll
 
 
@@ -13,7 +15,9 @@ def main():
         config = load_configuration(os.environ)
         api = Telegram(config.telegram_base, config.telegram_token)
         username = api.call("getMe")["username"]
-        router = Router(lambda key, query: "Поиск пока недоступен.", username)
+        router = Router(
+            Search(OpenAI(api_key=config.openai_key), config.films), username
+        )
         poll(api, router)
     except (StartupError, TelegramError) as error:
         print(error, file=sys.stderr)

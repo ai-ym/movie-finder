@@ -62,7 +62,7 @@ INSTRUCTIONS = """
 5. Не придумывай названия, годы, описания и другие сведения о фильмах.
 6. Если подходящий фильм найден, status = "ok".
 7. Если подходящего фильма нет, status = "no_match".
-8. В picks возвращай film_id и объяснение why.
+8. В picks возвращай film_id, plot (сюжет в 1–2 предложениях без спойлеров) и why (одно предложение).
 9. При status = "ok" возвращай от одного до трех фильмов.
 10. При status = "no_match" подходящего фильма нет, вежливо объясни почему. Не предлагай неподходящие фильмы.
 
@@ -91,6 +91,7 @@ class Filters(BaseModel):
 class FilmPick(BaseModel):
     film_id: str
     why: str
+    plot: str = ""
 
 
 class Recommendation(BaseModel):
