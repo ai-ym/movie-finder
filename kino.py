@@ -96,6 +96,7 @@ class MetadataFilters(BaseModel):
 
 
 class Filters(MetadataFilters):
+    semantic_preferences: list[str] = Field(default_factory=list)
     semantic_requirements: list[str] = Field(default_factory=list)
     preferences: list[MetadataFilters] = Field(default_factory=list)
 
@@ -295,6 +296,55 @@ def parse_response(
         return
 
     return result, completion, started
+
+
+class Refinement(BaseModel):
+    changed: list[str]
+    values: Filters
+
+
+REFINEMENT_INSTRUCTIONS = (
+    FILTER_INSTRUCTIONS
+    + """
+Для уточнения используй «текущие_условия» и «уточнение». Перечисли в changed
+только имена полей, изменённых уточнением. В values укажи их новые значения.
+Если пользователь отменил условие, верни для изменённого поля null или пустой
+список, в зависимости от его типа. В изменённом списке сохраняй дословно
+все элементы, которых уточнение не касается. Если пользователь уточняет
+настроение («но повеселее»), обнови существующее условие о настроении,
+сохранив его обязательность или приоритет. Если условия о настроении не было,
+трактуй это уточнение как предпочтение.
+"""
+)
+
+
+def refine(client, films, filters, text):
+    data = json.loads(filter_data(films, text))
+    data["уточнение"] = data.pop("запрос")
+    data["текущие_условия"] = filters.model_dump()
+    request_id = uuid4().hex
+    response = parse_response(
+        client,
+        MODEL,
+        text,
+        REFINEMENT_INSTRUCTIONS,
+        json.dumps(data, ensure_ascii=False),
+        Refinement,
+        "none",
+        "refinement",
+        request_id,
+    )
+    if response is None:
+        raise ValueError("Некорректное уточнение")
+    revision, completion, started = response
+    if not set(revision.changed) <= Filters.model_fields.keys():
+        raise ValueError("Уточнение содержит неизвестное поле")
+    updates = revision.values.model_dump(include=set(revision.changed))
+    updated = Filters.model_validate({**filters.model_dump(), **updates})
+    log(
+        MODEL, text, "ok", started, completion, step="refinement", request_id=request_id
+    )
+    return updated
 
 
 def pick(

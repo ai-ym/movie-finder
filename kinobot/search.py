@@ -14,6 +14,7 @@ class SearchSession:
     pending: tuple[str, ...] = ()
     filters: kino.Filters | None = None
     consents: set[str] = field(default_factory=set)
+    refinements: list[str] = field(default_factory=list)
     seen: set[str] = field(default_factory=set)
 
 
@@ -34,8 +35,10 @@ class Search:
 
     def follow_up(self, key, text):
         session = self.sessions.get(key)
-        if session is None or not session.pending:
+        if session is None:
             return
+        if not session.pending:
+            return self.run(key, session, refinement=text)
         answer = text.casefold().strip(" .!?")
         if answer in {"нет", "отказываюсь", "не согласен", "не согласна"}:
             session.pending = ()
@@ -46,15 +49,30 @@ class Search:
         session.pending = ()
         return self.run(key, session)
 
-    def run(self, key, session):
+    def run(self, key, session, *, refinement=None):
         try:
+            if refinement is not None:
+                session.filters = kino.refine(
+                    self.client,
+                    self.films,
+                    session.filters or kino.Filters(),
+                    refinement,
+                )
+                session.consents.intersection_update(
+                    session.filters.semantic_requirements
+                )
+                session.refinements.append(refinement)
             return self.recommend(session)
         except Exception:  # noqa: BLE001 - isolate failures at the model boundary
             self.reset(key)
             return PICK_ERROR
 
     def recommend(self, session):
-        query = session.query
+        query = (
+            session.filters.model_dump_json(exclude_defaults=True)
+            if session.refinements and session.filters is not None
+            else session.query
+        )
         options = {}
         if session.filters is not None:
             options = {"filters": session.filters, "consents": session.consents}

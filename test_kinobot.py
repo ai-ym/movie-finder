@@ -371,3 +371,60 @@ def test_consent_reply_controls_search(monkeypatch, tmp_path):
     assert "Без гарантии" in reply and "без жестоких сцен" in reply
     reply = send("/search без грустных сцен")
     assert "без грустных сцен" in reply and "Продолжить" in reply
+
+
+def test_follow_up_preserves_other_conditions(monkeypatch, tmp_path):
+    import kino
+    from kinobot.search import Search
+    from kinobot.telegram import Router
+
+    monkeypatch.chdir(tmp_path)
+    film = {
+        "id": "f",
+        "title": "Фильм",
+        "year": 2000,
+        "minutes": 95,
+        "genres": ["детектив"],
+        "description": "Весёлое расследование.",
+    }
+    monkeypatch.setattr(kino, "candidates", lambda wish, films, **kw: films)
+    choices = []
+
+    def parse(
+        client, model, wish, instructions, data, schema, effort, step, request_id
+    ):
+        payload = json.loads(data)
+        if step == "filters":
+            result = schema(
+                max_minutes=100,
+                must_genres=["детектив"],
+                semantic_preferences=["мрачный"],
+            )
+        elif step == "refinement":
+            assert payload["уточнение"] == "но повеселее"
+            assert payload["текущие_условия"]["semantic_preferences"] == ["мрачный"]
+            result = schema(
+                changed=["semantic_preferences"],
+                values={"semantic_preferences": ["весёлый"]},
+            )
+        else:
+            choices.append(payload)
+            result = schema(
+                status="ok",
+                reason="",
+                picks=[
+                    kino.FilmPick(film_id="f", plot="Расследование.", why="Подходит.")
+                ],
+            )
+        return result, None, 0
+
+    monkeypatch.setattr(kino, "parse_response", parse)
+    search = Search(object(), [film])
+    router = Router(search, "kinobot", reset=search.reset, follow_up=search.follow_up)
+    router.handle(update("/search детектив до 100 минут, желательно мрачный"))
+    assert router.handle(update("но повеселее"))[0] == 10
+    revised = choices[-1]
+    assert revised["фильтры"]["max_minutes"] == 100
+    assert revised["фильтры"]["must_genres"] == ["детектив"]
+    assert revised["фильтры"]["semantic_preferences"] == ["весёлый"]
+    assert "мрачный" not in revised["запрос"]
