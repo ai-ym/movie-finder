@@ -61,6 +61,7 @@ class Search:
                         self.films,
                         session.filters or kino.Filters(),
                         refinement,
+                        model=kino.OLLAMA_MODEL,
                     )
                     session.consents.intersection_update(
                         session.filters.semantic_requirements
@@ -81,7 +82,7 @@ class Search:
         if session.filters is not None:
             options = {"filters": session.filters, "consents": session.consents}
         remaining = [film for film in self.films if film["id"] not in session.seen]
-        result = kino.pick(self.client, kino.MODEL, remaining, query, **options)
+        result = kino.pick(self.client, kino.OLLAMA_MODEL, remaining, query, **options)
         if isinstance(result, kino.ConsentNeeded):
             session.filters = result.filters
             session.pending = result.conditions

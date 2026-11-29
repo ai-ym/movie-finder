@@ -102,7 +102,7 @@ def test_search_formats_pick_result(monkeypatch, count):
 
     def pick(actual_client, model, catalog, wish, **options):
         assert actual_client is client
-        assert model == "gpt-6-luna"
+        assert model == "qwen3.5:4b"
         assert catalog == films
         assert wish == "детектив"
         return kino.Recommendation(
@@ -164,6 +164,30 @@ def test_invalid_pick_returns_exact_error(monkeypatch, failure):
         reply
         == "Не удалось выполнить подбор, возможно в нашем каталоге нет фильмов под ваш запрос"
     )
+
+
+def test_ollama_connection_error_resets_search():
+    import httpx2
+    from openai import OpenAI
+
+    from kinobot.catalog import load_catalog
+    from kinobot.search import Search
+
+    def offline(request):
+        raise httpx2.ConnectError("Ollama offline", request=request)
+
+    with OpenAI(
+        base_url="http://127.0.0.1:11434/v1",
+        api_key="ollama",
+        max_retries=0,
+        http_client=httpx2.Client(transport=httpx2.MockTransport(offline)),
+    ) as client:
+        search = Search(client, load_catalog())
+        key = (10, 20)
+        assert search(key, "детектив") == (
+            "Не удалось выполнить подбор, возможно в нашем каталоге нет фильмов под ваш запрос"
+        )
+        assert search.follow_up(key, "ещё") is None
 
 
 @pytest.mark.parametrize(
@@ -413,6 +437,7 @@ def test_follow_up_preserves_other_conditions(monkeypatch, tmp_path):
     def parse(
         client, model, wish, instructions, data, schema, effort, step, request_id
     ):
+        assert model == "qwen3.5:4b"
         payload = json.loads(data)
         if step == "filters":
             result = schema(
@@ -458,7 +483,9 @@ def test_more_results_exclude_seen_films(monkeypatch):
     films = [{"id": str(i), "title": f"Фильм {i}", "year": 2000 + i} for i in range(4)]
     calls = []
     monkeypatch.setattr(
-        kino, "refine", lambda *args: kino.Filters(semantic_preferences=["весёлый"])
+        kino,
+        "refine",
+        lambda *args, **kwargs: kino.Filters(semantic_preferences=["весёлый"]),
     )
 
     def pick(client, model, catalog, wish, **kw):
@@ -527,7 +554,7 @@ def test_bot_search_end_to_end(monkeypatch, tmp_path):
         return io.BytesIO(json.dumps({"ok": True, "result": result}).encode())
 
     def parse(*, model, messages, response_format, **kwargs):
-        assert model == "gpt-6-luna"
+        assert model == "qwen3.5:4b"
         data = json.loads(messages[-1]["content"])
         if response_format is kino.Filters:
             parsed = kino.Filters(
@@ -569,7 +596,9 @@ def test_bot_search_end_to_end(monkeypatch, tmp_path):
             ],
         )
 
-    def client(**kwargs):
+    def client(*, base_url, api_key):
+        assert base_url == "http://127.0.0.1:11434/v1"
+        assert api_key == "ollama"
         return SimpleNamespace(
             chat=SimpleNamespace(completions=SimpleNamespace(parse=parse))
         )

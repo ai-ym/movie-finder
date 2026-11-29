@@ -56,6 +56,7 @@ def candidates(query: str, films, limit: int = 30, *, filters=None):
 
 
 MODEL = "gpt-6-luna"
+OLLAMA_MODEL = "qwen3.5:4b"
 LIMIT = 2000
 PRICE = {"gpt-6-luna": (0.10, 0.50), "gpt-6-astra": (10.00, 50.00)}
 INSTRUCTIONS = """
@@ -362,14 +363,14 @@ REFINEMENT_INSTRUCTIONS = (
 )
 
 
-def refine(client, films, filters, text):
+def refine(client, films, filters, text, *, model=MODEL):
     data = json.loads(filter_data(films, text))
     data["уточнение"] = data.pop("запрос")
     data["текущие_условия"] = filters.model_dump()
     request_id = uuid4().hex
     response = parse_response(
         client,
-        MODEL,
+        model,
         text,
         REFINEMENT_INSTRUCTIONS,
         json.dumps(data, ensure_ascii=False),
@@ -386,7 +387,7 @@ def refine(client, films, filters, text):
     updates = revision.values.model_dump(include=set(revision.changed))
     updated = Filters.model_validate({**filters.model_dump(), **updates})
     log(
-        MODEL, text, "ok", started, completion, step="refinement", request_id=request_id
+        model, text, "ok", started, completion, step="refinement", request_id=request_id
     )
     return updated
 
