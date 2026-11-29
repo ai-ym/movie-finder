@@ -3,7 +3,7 @@
 Telegram-бот подбирает фильмы из локального каталога по запросу на русском языке.
 Подбор и разбор уточнений выполняет локальная модель `qwen3.5:4b` через Ollama.
 
-Видео: бот отвечает на телефоне. Ссылка: https://drive.google.com/drive/folders/1R-wiY3yPVyUivcY1UJZ5gjC5AgT6oPK1?usp=drive_link
+Видео: бот отвечает на телефоне. Ссылка: https://drive.google.com/drive/folders/1R-wiY3yPVyUivcY1UJZ5gjC5AgT6oPK1?usp=sharing
 
 ## Пять вопросов лекции 1
 
