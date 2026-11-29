@@ -153,3 +153,79 @@ def test_invalid_pick_returns_exact_error(monkeypatch, failure):
         reply
         == "Не удалось выполнить подбор, возможно в нашем каталоге нет фильмов под ваш запрос"
     )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("year_from", 2001),
+        ("max_minutes", 100),
+        ("must_genres", ["детектив"]),
+        ("countries", ["Франция"]),
+        ("languages", ["французский"]),
+        ("preferences", [{"countries": ["Франция"]}]),
+    ],
+)
+def test_required_filters_and_preferences(monkeypatch, tmp_path, field, value):
+    import kino
+    from kinobot.search import PICK_ERROR, Search
+
+    monkeypatch.chdir(tmp_path)
+    local = {
+        "id": "local",
+        "title": "Местный",
+        "year": 2000,
+        "minutes": 105,
+        "genres": ["драма"],
+        "countries": ["США"],
+        "languages": ["английский"],
+        "description": "Расследование.",
+    }
+    french = dict(
+        local,
+        id="fr",
+        title="Французский",
+        year=2002,
+        minutes=95,
+        genres=["детектив"],
+        countries=["Франция"],
+        languages=["французский"],
+    )
+    other = dict(french, id="other", title="Другой", countries=["США"])
+    filters = {field: value}
+    if field == "preferences":
+        filters.update(max_minutes=100, must_genres=["детектив"])
+    selected = ["other", "fr"] if field == "preferences" else ["local"]
+    result = kino.Recommendation(
+        status="ok",
+        reason="",
+        picks=[
+            kino.FilmPick(film_id=id_, plot="Расследование.", why="Подходит.")
+            for id_ in selected
+        ],
+    )
+    monkeypatch.setattr(
+        kino,
+        "parse_response",
+        lambda *args: (
+            (args[5](**filters) if args[-2] == "filters" else result),
+            None,
+            0,
+        ),
+    )
+    # Equal semantic scores let the catalogue preferences determine the order.
+    import numpy as np
+
+    class Encoder:
+        def encode(self, value, **kwargs):
+            return np.ones((len(value), 1)) if isinstance(value, list) else np.ones(1)
+
+    monkeypatch.setattr(kino, "get_encoder", Encoder)
+    reply = Search(object(), [local, other, french])(
+        (10, 20), "детектив до 100 минут, желательно французский"
+    )
+    if field == "preferences":
+        assert reply.startswith("Французский (2002)")
+        assert "Местный" not in reply
+    else:
+        assert reply == PICK_ERROR
