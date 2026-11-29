@@ -44,18 +44,17 @@ def test_load_catalog(tmp_path, monkeypatch):
 
 
 def test_startup_configuration(tmp_path):
+    from kinobot.catalog import load_catalog
     from kinobot.config import StartupError, load_configuration
 
     path = tmp_path / "films.json"
-    env = {"TELEGRAM_BOT_TOKEN": "telegram-test", "OPENAI_API_KEY": "openai-test"}
-    from kinobot.catalog import load_catalog
+    env = {"TELEGRAM_BOT_TOKEN": "telegram-test"}
 
     assert load_configuration(env).films == load_catalog(
         Path(__file__).resolve().parent / "data" / "films_big.json"
     )
-    for missing in env:
-        with pytest.raises(StartupError, match=missing):
-            load_configuration({k: v for k, v in env.items() if k != missing}, path)
+    with pytest.raises(StartupError, match="TELEGRAM_BOT_TOKEN"):
+        load_configuration({}, path)
     with pytest.raises(StartupError, match="films.json"):
         load_configuration(env, path)
     path.write_text("[", encoding="utf-8")
@@ -63,6 +62,7 @@ def test_startup_configuration(tmp_path):
         load_configuration(env, path)
     path.write_text("[]", encoding="utf-8")
     config = load_configuration(env, path)
+    assert config.telegram_token == "telegram-test"
     assert config.telegram_base == "https://api.telegram.org"
     assert config.films == []
     custom = "http://localhost:9000"
@@ -569,8 +569,7 @@ def test_bot_search_end_to_end(monkeypatch, tmp_path):
             ],
         )
 
-    def client(api_key):
-        assert api_key == "openai-test"
+    def client(**kwargs):
         return SimpleNamespace(
             chat=SimpleNamespace(completions=SimpleNamespace(parse=parse))
         )

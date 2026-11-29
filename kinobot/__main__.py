@@ -15,7 +15,8 @@ def main():
         config = load_configuration(os.environ)
         api = Telegram(config.telegram_base, config.telegram_token)
         username = api.call("getMe")["username"]
-        search = Search(OpenAI(api_key=config.openai_key), config.films)
+        client = OpenAI(base_url="http://127.0.0.1:11434/v1", api_key="ollama")
+        search = Search(client, config.films)
         router = Router(
             search, username, reset=search.reset, follow_up=search.follow_up
         )

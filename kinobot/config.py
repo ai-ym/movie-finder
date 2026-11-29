@@ -10,25 +10,20 @@ class StartupError(ValueError):
 @dataclass(frozen=True)
 class Configuration:
     telegram_token: str
-    openai_key: str
     telegram_base: str
     films: list[dict]
 
 
 def load_configuration(env, path=CATALOG):
-    required = {}
-    for name in ("TELEGRAM_BOT_TOKEN", "OPENAI_API_KEY"):
-        value = env.get(name, "").strip()
-        if not value:
-            raise StartupError(f"Не задана переменная {name}")
-        required[name] = value
+    token = env.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        raise StartupError("Не задана переменная TELEGRAM_BOT_TOKEN")
     try:
         films = load_catalog(path)
     except CatalogError as error:
         raise StartupError(str(error)) from error
     return Configuration(
-        required["TELEGRAM_BOT_TOKEN"],
-        required["OPENAI_API_KEY"],
+        token,
         env.get("TELEGRAM_API_BASE", "").strip() or "https://api.telegram.org",
         films,
     )
