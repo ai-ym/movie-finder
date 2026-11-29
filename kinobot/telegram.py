@@ -32,8 +32,9 @@ class Telegram:
 
 
 class Router:
-    def __init__(self, search, username):
+    def __init__(self, search, username, *, reset=None):
         self.search = search
+        self.reset = reset
         self.username = username.casefold()
 
     def handle(self, update):
@@ -47,12 +48,15 @@ class Router:
             return
         chat = message["chat"]["id"]
         query = words[1].strip() if len(words) > 1 else ""
+        key = (chat, message["from"]["id"])
         if not query:
+            if self.reset is not None:
+                self.reset(key)
             return (
                 chat,
                 "Опишите ваши пожелания. Например: /search детектив до 100 минут",
             )
-        return chat, self.search((chat, message["from"]["id"]), query)
+        return chat, self.search(key, query)
 
 
 def poll(api, router):

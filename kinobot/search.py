@@ -1,3 +1,5 @@
+from dataclasses import dataclass, field
+
 import kino
 
 PICK_ERROR = (
@@ -6,25 +8,42 @@ PICK_ERROR = (
 NO_MATCH = "В каталоге нет совпадений. Измените запрос и попробуйте снова."
 
 
+@dataclass
+class SearchSession:
+    query: str
+    seen: set[str] = field(default_factory=set)
+
+
 class Search:
     def __init__(self, client, films):
         self.client = client
         self.films = films
         self.by_id = {film["id"]: film for film in films}
 
+        self.sessions: dict[tuple[int, int], SearchSession] = {}
+
+    def reset(self, key):
+        self.sessions.pop(key, None)
+
     def __call__(self, key, query):
+        session = self.sessions[key] = SearchSession(query)
         try:
-            result = kino.pick(self.client, kino.MODEL, self.films, query)
+            return self.recommend(session)
         except Exception:  # noqa: BLE001 - isolate failures at the model boundary
+            self.reset(key)
             return PICK_ERROR
+
+    def recommend(self, session):
+        query = session.query
+        result = kino.pick(self.client, kino.MODEL, self.films, query)
         if not isinstance(result, kino.Recommendation) or not isinstance(
             result.picks, list
         ):
-            return PICK_ERROR
+            raise TypeError("Некорректный тип выдачи подбора")
         if result.status == "no_match" and not result.picks:
             return NO_MATCH
         if result.status != "ok" or not 1 <= len(result.picks) <= 3:
-            return PICK_ERROR
+            raise ValueError("Некорректный статус или число фильмов")
 
         seen = set()
         for pick in result.picks:
@@ -38,9 +57,11 @@ class Search:
                     for text in (pick.plot, pick.why)
                 )
             ):
-                return PICK_ERROR
+                raise ValueError("Некорректный фильм в выдаче")
             seen.add(pick.film_id)
-        return "\n\n".join(self.format_film(pick) for pick in result.picks)
+        reply = "\n\n".join(self.format_film(pick) for pick in result.picks)
+        session.seen.update(seen)
+        return reply
 
     def format_film(self, pick):
         film = self.by_id[pick.film_id]

@@ -229,3 +229,38 @@ def test_required_filters_and_preferences(monkeypatch, tmp_path, field, value):
         assert "Местный" not in reply
     else:
         assert reply == PICK_ERROR
+
+
+def test_search_state_isolation_and_reset(monkeypatch):
+    import kino
+    from kinobot.search import Search
+    from kinobot.telegram import Router
+
+    films = [{"id": "f", "title": "Фильм", "year": 2000}]
+    result = kino.Recommendation(
+        status="ok",
+        reason="",
+        picks=[kino.FilmPick(film_id="f", plot="Сюжет.", why="Подходит.")],
+    )
+    monkeypatch.setattr(
+        kino, "pick", lambda *args, **kwargs: None if args[3] == "сбой" else result
+    )
+    search = Search(object(), films)
+    router = Router(search, "kinobot", reset=search.reset)
+    router.handle(update("/search первый"))
+    router.handle(update("/search второй", user=21))
+    router.handle(update("/search третий", chat=11))
+    assert {key: state.query for key, state in search.sessions.items()} == {
+        (10, 20): "первый",
+        (10, 21): "второй",
+        (11, 20): "третий",
+    }
+    original = search.sessions[(10, 20)]
+    assert original.seen == {"f"}
+    router.handle(update("/search новый"))
+    assert search.sessions[(10, 20)] is not original
+    router.handle(update("/search "))
+    assert (10, 20) not in search.sessions
+    router.handle(update("/search сбой", user=21))
+    assert set(search.sessions) == {(11, 20)}
+    assert not Search(object(), films).sessions
